@@ -59,7 +59,14 @@ svg{width:100%;height:auto;display:block}
 #simLog{margin-top:10px;font-size:.88rem;color:var(--mute)}#simLog div{padding:4px 0;border-top:1px solid var(--line)}
 textarea{width:100%;min-height:130px;font:inherit;font-size:.85rem;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:10px;margin-top:10px}
 #ans{white-space:pre-wrap;margin-top:10px}
-@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+.lv{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin-top:12px}
+.lv .dot{width:10px;height:10px;border-radius:50%;background:var(--buy);align-self:center;animation:pulse 1.6s ease-in-out infinite}
+.lv strong{font-size:1.5rem;font-weight:800;letter-spacing:-.02em}
+.lv small{color:var(--mute)}
+.auto{display:flex;gap:8px;align-items:center;font-size:.88rem;color:var(--mute);margin-top:8px;cursor:pointer}
+.auto input{width:18px;height:18px;accent-color:var(--acc)}
+@keyframes pulse{50%{opacity:.3}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 </head>
 <body>
@@ -83,7 +90,9 @@ textarea{width:100%;min-height:130px;font:inherit;font-size:.85rem;background:va
 </section>
 
 <section id="mercado" hidden>
-<div class="card" style="padding:12px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label for="coin" style="font-weight:600">Cripto</label><select id="coin" onchange="carregar()" style="font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)"><option value="bitcoin">BTC</option><option value="ethereum">ETH</option><option value="solana">SOL</option><option value="binancecoin">BNB</option><option value="ripple">XRP</option></select><label for="cur" style="font-weight:600">em</label><select id="cur" onchange="carregar()" style="font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)"><option value="usd">USD</option><option value="brl">BRL</option></select><button class="act" style="width:auto;margin:0;padding:8px 14px" onclick="carregar()">Atualizar preço real</button></div><p class="sub" id="status" style="margin:8px 0 0"></p></div>
+<div class="card" style="padding:12px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label for="coin" style="font-weight:600">Cripto</label><select id="coin" onchange="carregar()" style="font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)"><option value="bitcoin">BTC</option><option value="ethereum">ETH</option><option value="solana">SOL</option><option value="binancecoin">BNB</option><option value="ripple">XRP</option></select><label for="cur" style="font-weight:600">em</label><select id="cur" onchange="carregar()" style="font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink)"><option value="usd">USD</option><option value="brl">BRL</option></select><button class="act" style="width:auto;margin:0;padding:8px 14px" onclick="carregar()">Atualizar preço real</button></div><p class="sub" id="status" style="margin:8px 0 0"></p>
+<div class="lv" id="lv" hidden><span class="dot" id="dot" aria-hidden="true"></span><strong id="lvPx"></strong><span id="lvCh" style="font-weight:600"></span><small id="lvT" aria-live="off"></small></div>
+<label class="auto"><input type="checkbox" id="auto" checked onchange="agendar();if(this.checked)tick()"> Atualizar preço sozinho (ao vivo)</label></div>
 <div class="sig wait" id="sig"></div>
 <div class="card">
 <h2>Gráfico: passado e cenários</h2>
@@ -139,6 +148,7 @@ function drawMods(){
 function tog(i,c){done=done.filter(x=>x!==i);if(c)done.push(i);save();
   const n=done.length;document.getElementById("pb").style.width=(n/MODS.length*100)+"%";document.getElementById("pt").textContent=n+" de "+MODS.length+" módulos";}
 function go(w){
+  tab=w;
   ["aprender","mercado","simulador","assistente"].forEach((id,i)=>{document.getElementById(id).hidden=id!==w;document.getElementById("t"+(i+1)).setAttribute("aria-selected",id===w)});
   if(w==="mercado"){if(!opened){opened=true;carregar()}else render()}
   if(w==="simulador"){if(!opened){opened=true;carregar()}else simDraw()}
@@ -164,27 +174,95 @@ function rsi(a,n=14){
   for(let i=n+1;i<a.length;i++){const d=a[i]-a[i-1];g=(g*(n-1)+Math.max(d,0))/n;l=(l*(n-1)+Math.max(-d,0))/n}
   return l===0?100:100-100/(1+g/l);
 }
-const f=(x)=>{const d=Math.abs(x)>1000?0:1;return x.toLocaleString("pt-BR",{maximumFractionDigits:d,minimumFractionDigits:d})};
+const f=(x)=>{const a=Math.abs(x),d=a>=1000?0:a>=10?1:a>=1?2:4;return x.toLocaleString("pt-BR",{maximumFractionDigits:d,minimumFractionDigits:d})};
 const pc=(x)=>(x>=0?"+":"")+x.toLocaleString("pt-BR",{maximumFractionDigits:1,minimumFractionDigits:1})+"%";
-let live=null,opened=false,CTX=null;
+let live=null,liveT=0,src="",opened=false,CTX=null,tab="aprender",timer=null;
+const BN={bitcoin:"BTC",ethereum:"ETH",solana:"SOL",binancecoin:"BNB",ripple:"XRP"};
+const COIN=()=>document.getElementById("coin").value,CUR=()=>document.getElementById("cur").value;
+const PAIR=()=>BN[COIN()]+(CUR()==="brl"?"BRL":"USDT");
+async function getJSON(url,ms=8000){
+  const c=new AbortController(),t=setTimeout(()=>c.abort(),ms);
+  try{const r=await fetch(url,{signal:c.signal});if(!r.ok)throw new Error("HTTP "+r.status);return await r.json()}
+  finally{clearTimeout(t)}
+}
+/* histórico diário: duas fontes */
+const HIST={
+  Binance:async()=>{
+    const k=await getJSON("https://api.binance.com/api/v3/klines?symbol="+PAIR()+"&interval=1d&limit=200");
+    return{a:k.map(x=>+x[4]).filter(x=>x>0),t:+k[k.length-1][0]};
+  },
+  CoinGecko:async()=>{
+    const j=await getJSON("https://api.coingecko.com/api/v3/coins/"+COIN()+"/market_chart?vs_currency="+CUR()+"&days=200&interval=daily");
+    const p=j.prices.filter(x=>x[1]>0);
+    return{a:p.map(x=>x[1]),t:p[p.length-1][0]};
+  }
+};
+/* preço atual: duas fontes */
+const NOW={
+  Binance:async()=>{const d=await getJSON("https://api.binance.com/api/v3/ticker/24hr?symbol="+PAIR());return{px:+d.lastPrice,ch:+d.priceChangePercent}},
+  CoinGecko:async()=>{const id=COIN(),c=CUR(),d=await getJSON("https://api.coingecko.com/api/v3/simple/price?ids="+id+"&vs_currencies="+c+"&include_24hr_change=true");return{px:d[id][c],ch:d[id][c+"_24h_change"]}}
+};
+const fp=(x)=>x.toLocaleString("pt-BR",{minimumFractionDigits:2,maximumFractionDigits:x<1?4:2});
+function showLive(px,ch,err){
+  const lv=document.getElementById("lv");
+  if(px==null&&!err){lv.hidden=true;return}
+  lv.hidden=false;
+  const dot=document.getElementById("dot"),T=document.getElementById("lvT");
+  if(err){dot.style.background="var(--sell)";T.textContent="sem resposta da fonte, tentando de novo...";return}
+  dot.style.background="var(--buy)";
+  document.getElementById("lvPx").textContent=(CUR()==="brl"?"R$ ":"US$ ")+fp(px);
+  const C=document.getElementById("lvCh");
+  C.textContent=ch==null||isNaN(ch)?"":pc(ch)+" em 24h";
+  C.style.color=ch>=0?"var(--buy)":"var(--sell)";
+  T.textContent="atualizado às "+new Date().toLocaleTimeString("pt-BR")+" · "+src;
+}
+async function tick(){
+  if(!live)return;
+  const key=COIN()+CUR(),order=src==="CoinGecko"?["CoinGecko","Binance"]:["Binance","CoinGecko"];
+  let r=null,used="";
+  for(const s of order){try{r=await NOW[s]();if(r&&r.px>0){used=s;break}r=null}catch(e){r=null}}
+  if(!live||key!==COIN()+CUR())return;
+  if(!r){showLive(null,null,true);return}
+  src=used;
+  if(Math.floor(liveT/864e5)===Math.floor(Date.now()/864e5))live[live.length-1]=r.px;
+  else{live.push(r.px);liveT=Date.now()}
+  showLive(r.px,r.ch);
+  render();
+}
+function agendar(){
+  clearTimeout(timer);
+  if(!live||!document.getElementById("auto").checked)return;
+  timer=setTimeout(async()=>{
+    if(!document.hidden&&(tab==="mercado"||tab==="simulador"))await tick();
+    agendar();
+  },src==="CoinGecko"?45000:10000);
+}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&live&&(tab==="mercado"||tab==="simulador"))tick()});
 const SYM=()=>document.getElementById("coin").selectedOptions[0].text;
 function setStatus(t){document.getElementById("status").textContent=t}
 async function carregar(){
-  const cur=document.getElementById("cur").value;
+  const key=COIN()+CUR();
+  clearTimeout(timer);
   setStatus("Buscando preços reais...");
-  try{
-    const res=await fetch("https://api.coingecko.com/api/v3/coins/"+document.getElementById("coin").value+"/market_chart?vs_currency="+cur+"&days=200&interval=daily");
-    if(!res.ok)throw new Error("HTTP "+res.status);
-    const j=await res.json();
-    const a=j.prices.map(x=>x[1]).filter(x=>x>0);
-    if(a.length<150)throw new Error("poucos dados");
-    live=a;setStatus(SYM()+" real (CoinGecko), "+a.length+" dias, atualizado às "+new Date().toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"})+".");
-  }catch(e){
-    live=null;setStatus("Não consegui buscar o preço real de "+SYM()+" ("+e.message+"). Mostrando mercado simulado. Abra este arquivo no navegador do celular ou do computador, com internet.");
+  let h=null;const erros=[];
+  for(const s of ["Binance","CoinGecko"]){
+    try{const r=await HIST[s]();if(r.a.length<150)throw new Error("poucos dados");h={...r,s};break}
+    catch(e){erros.push(s+": "+e.message)}
   }
-  render();
+  if(key!==COIN()+CUR())return;
+  if(h){
+    live=h.a;liveT=h.t;src=h.s;
+    setStatus(SYM()+" real ("+h.s+"), "+h.a.length+" dias, atualizado às "+new Date().toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"})+".");
+    render();
+    await tick();
+    agendar();
+  }else{
+    live=null;src="";showLive();
+    setStatus("Não consegui buscar o preço real de "+SYM()+" ("+erros.join(" | ")+"). Mostrando mercado simulado. Confira a internet e tente de novo em instantes.");
+    render();
+  }
 }
-function nova(){live=null;seed=Math.floor(Math.random()*1e6);setStatus("Mercado simulado para treino.");render()}
+function nova(){clearTimeout(timer);live=null;src="";showLive();seed=Math.floor(Math.random()*1e6);setStatus("Mercado simulado para treino. Clique em \"Atualizar preço real\" para voltar ao preço ao vivo.");render()}
 function render(){
   const all=live||gen(seed),SHOW=120,F=30,real=!!live;
   const p=all.slice(-SHOW),m20=sma(all,20).slice(-SHOW),m50=sma(all,50).slice(-SHOW);
